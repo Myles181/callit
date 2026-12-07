@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  ANCHOR_VERSION: 0.32.1
+  SOLANA_CHANNEL: stable
+
+jobs:
+  anchor-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.89.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Anchor CLI binary is slow to build, so cache it on its own stable key.
+      - name: Cache Anchor CLI
+        id: cache-anchor
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/anchor
+          key: anchor-cli-${{ env.ANCHOR_VERSION }}
+
+      # Registry + git + build artifacts, keyed on the lockfiles.
+      - name: Cache Cargo & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'programs/**/Cargo.toml', 'Anchor.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install Solana (Agave)
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/${SOLANA_CHANNEL}/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Solana
+        run: solana --version
+
+      - name: Install Anchor CLI ${{ env.ANCHOR_VERSION }}
+        if: steps.cache-anchor.outputs.cache-hit != 'true'
+        run: |
+          cargo install --git https://github.com/coral-xyz/anchor \
+            --tag v${ANCHOR_VERSION} anchor-cli --locked --force
+
+      - name: Verify Anchor
+        run: anchor --version
+
+      - name: Generate a local keypair
+        run: solana-keygen new --no-bip39-passphrase --force --silent
+
+      - name: Install JS dependencies
+        run: yarn install
+
+      - name: Build + test (spins up a local validator)
+        run: anchor test
