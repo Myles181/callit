@@ -56,20 +56,24 @@ export function getProgram(): anchor.Program {
 
 // ---- Reads ----
 
+// The IDL is loaded at runtime, so the program isn't statically typed — read
+// its account namespaces through `any`.
+function accounts(): any {
+  return getProgram().account;
+}
+
 export async function fetchMarket(pubkey: PublicKey): Promise<any> {
-  return getProgram().account.market.fetch(pubkey);
+  return accounts().market.fetch(pubkey);
 }
 
 export async function fetchAllMarkets(): Promise<{ publicKey: PublicKey; account: any }[]> {
-  return getProgram().account.market.all();
+  return accounts().market.all();
 }
 
 export async function fetchPositionsFor(
   market: PublicKey
 ): Promise<{ publicKey: PublicKey; account: any }[]> {
-  return getProgram().account.position.all([
-    { memcmp: { offset: 8, bytes: market.toBase58() } },
-  ]);
+  return accounts().position.all([{ memcmp: { offset: 8, bytes: market.toBase58() } }]);
 }
 
 export function stateName(state: any): string {
@@ -116,7 +120,7 @@ export async function runSweep(
   const vault = vaultPda(programId, market);
   const disputerTokenAccount = disputer
     ? getAssociatedTokenAddressSync(usdcMint, disputer, true)
-    : null;
+    : undefined; // Anchor treats an omitted optional account as None
   return program.methods
     .sweep()
     .accountsPartial({

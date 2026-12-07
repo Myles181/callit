@@ -11,7 +11,7 @@ export default async function userRoutes(app: FastifyInstance) {
     const user = byUsername.get(req.params.username.toLowerCase()) as UserRow | undefined;
     if (!user) return reply.code(404).send({ error: "not found" });
 
-    const positions = await getProgram().account.position.all([
+    const positions = await (getProgram().account as any).position.all([
       { memcmp: { offset: 40, bytes: user.wallet } },
     ]);
     const markets = await fetchAllMarkets();
@@ -23,8 +23,8 @@ export default async function userRoutes(app: FastifyInstance) {
       username: user.username,
       wallet: user.wallet,
       openBets: positions
-        .filter((p) => !p.account.paid)
-        .map((p) => ({
+        .filter((p: any) => !p.account.paid)
+        .map((p: any) => ({
           market: p.account.market.toBase58(),
           side: Object.keys(p.account.side)[0],
           amount: Number(p.account.amount) / 1e6,
