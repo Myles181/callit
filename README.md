@@ -56,6 +56,12 @@ npm run sync-idl             # copies ../target/idl + types (run `anchor build` 
 npm run dev
 ```
 
+Smoke-test every endpoint once it's up (authed routes need a Privy token):
+
+```bash
+BASE=http://localhost:8080 TOKEN=<privy token> ./server/scripts/smoke.sh
+```
+
 ## Devnet setup
 
 1. **USDC test mint + treasury** — `spl-token create-token --decimals 6`, then an ATA for fees.
