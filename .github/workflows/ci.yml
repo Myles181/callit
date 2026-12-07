@@ -76,3 +76,44 @@ jobs:
 
       - name: Build + test (spins up a local validator)
         run: anchor test
+
+  server-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Boot server + /health check
+        env:
+          PORT: "8080"
+          PRIVY_APP_ID: stub-app-id
+          PRIVY_APP_SECRET: stub-app-secret
+          SOLANA_RPC_URL: https://api.devnet.solana.com
+          USDC_MINT: Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB
+          FEE_TREASURY: "11111111111111111111111111111111"
+          WORKER_SECRET_KEY: "[207,132,85,13,9,105,23,245,79,123,18,153,110,198,75,1,202,95,143,81,130,79,149,37,149,241,199,120,216,225,125,71,253,148,104,218,54,248,173,138,22,218,63,66,158,120,254,160,179,227,115,156,199,116,239,178,76,35,157,80,152,206,38,214]"
+          DISABLE_WORKER: "1"
+        run: |
+          npm run start &
+          SERVER_PID=$!
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8080/health > /tmp/health.json; then ok=1; break; fi
+            sleep 1
+          done
+          kill $SERVER_PID 2>/dev/null || true
+          echo "health response: $(cat /tmp/health.json 2>/dev/null)"
+          if [ "$ok" != "1" ]; then echo "server did not become healthy"; exit 1; fi

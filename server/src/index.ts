@@ -23,7 +23,9 @@ await app.register(shareRoutes);
 app
   .listen({ port: env.port, host: "0.0.0.0" })
   .then(() => {
-    startWorker();
+    // Set DISABLE_WORKER=1 to run API-only (e.g. CI boot checks, or a split
+    // deployment where the worker runs as its own process).
+    if (process.env.DISABLE_WORKER !== "1") startWorker();
   })
   .catch((err) => {
     app.log.error(err);
