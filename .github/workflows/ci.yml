@@ -173,8 +173,11 @@ jobs:
           solana config set --url http://127.0.0.1:8899
           solana-keygen new --no-bip39-passphrase --force --silent
 
-      - name: Anchor build
-        run: anchor build
+      - name: Anchor build (sync declared id to the generated keypair)
+        run: |
+          anchor build
+          anchor keys sync   # align declare_id!/Anchor.toml with target/deploy keypair
+          anchor build
 
       - name: Install server dependencies
         working-directory: server
