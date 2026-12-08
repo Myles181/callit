@@ -117,3 +117,120 @@ jobs:
           kill $SERVER_PID 2>/dev/null || true
           echo "health response: $(cat /tmp/health.json 2>/dev/null)"
           if [ "$ok" != "1" ]; then echo "server did not become healthy"; exit 1; fi
+
+  server-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.89.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.89.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config build-essential libudev-dev libssl-dev
+
+      - name: Cache Anchor CLI
+        id: cache-anchor
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/anchor
+          key: anchor-cli-${{ env.ANCHOR_VERSION }}
+
+      - name: Cache Cargo & build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'programs/**/Cargo.toml', 'Anchor.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install Solana (Agave)
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/${SOLANA_CHANNEL}/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install Anchor CLI ${{ env.ANCHOR_VERSION }}
+        if: steps.cache-anchor.outputs.cache-hit != 'true'
+        run: |
+          cargo install --git https://github.com/coral-xyz/anchor \
+            --tag v${ANCHOR_VERSION} anchor-cli --locked --force
+
+      - name: Configure Solana for localnet
+        run: |
+          solana config set --url http://127.0.0.1:8899
+          solana-keygen new --no-bip39-passphrase --force --silent
+
+      - name: Anchor build
+        run: anchor build
+
+      - name: Install server dependencies
+        working-directory: server
+        run: npm install
+
+      - name: Deploy, seed, boot, and smoke-test the API
+        run: |
+          set -euo pipefail
+          PROGRAM_ID=$(jq -r '.address' target/idl/callit.json)
+          echo "program id (from IDL) = $PROGRAM_ID"
+
+          # 1. local validator
+          solana-test-validator -r --quiet > /tmp/validator.log 2>&1 &
+          VALIDATOR_PID=$!
+          trap 'kill $VALIDATOR_PID ${SERVER_PID:-} 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            solana cluster-version >/dev/null 2>&1 && break
+            sleep 1
+          done
+          solana airdrop 100 >/dev/null
+
+          # 2. deploy the program
+          anchor deploy --provider.cluster localnet
+
+          # 3. test USDC mint + treasury token account (deterministic keypairs)
+          solana-keygen new --no-bip39-passphrase --force --silent -o /tmp/mint.json
+          solana-keygen new --no-bip39-passphrase --force --silent -o /tmp/treasury.json
+          MINT=$(solana address -k /tmp/mint.json)
+          TREASURY=$(solana address -k /tmp/treasury.json)
+          spl-token create-token /tmp/mint.json --decimals 6 >/dev/null
+          spl-token create-account "$MINT" /tmp/treasury.json >/dev/null
+          echo "mint=$MINT treasury=$TREASURY"
+
+          # 4. sync IDL into the server
+          cp target/idl/callit.json server/src/idl.json
+
+          # 5. seed one market on-chain
+          cd server
+          ANCHOR_PROVIDER_URL=http://127.0.0.1:8899 \
+          ANCHOR_WALLET="$HOME/.config/solana/id.json" \
+          USDC_MINT="$MINT" FEE_TREASURY="$TREASURY" \
+            npx tsx scripts/seed-market.ts
+
+          # 6. boot the server against the live validator
+          PORT=8080 \
+          PRIVY_APP_ID=stub PRIVY_APP_SECRET=stub \
+          SOLANA_RPC_URL=http://127.0.0.1:8899 \
+          PROGRAM_ID="$PROGRAM_ID" USDC_MINT="$MINT" FEE_TREASURY="$TREASURY" \
+          WORKER_SECRET_KEY="$(cat "$HOME/.config/solana/id.json")" \
+          DISABLE_WORKER=1 \
+            npm run start > /tmp/server.log 2>&1 &
+          SERVER_PID=$!
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8080/health >/dev/null && break
+            sleep 1
+          done
+
+          # 7. hit every public endpoint; it auto-discovers the seeded market
+          BASE=http://localhost:8080 ./scripts/smoke.sh
